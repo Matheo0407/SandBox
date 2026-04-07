@@ -1,0 +1,532 @@
+
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>Sandbox 2D - HTML</title>
+  <style>
+    :root {
+      --bg: #10131b;
+      --panel: #1e2432;
+      --panel2: #252c3d;
+      --accent: #5f88ff;
+      --text: #eef3ff;
+      --muted: #a9b2c9;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: linear-gradient(180deg, #0b0e14, #131927 40%, #161e2d 100%);
+      color: var(--text);
+      font-family: Inter, system-ui, sans-serif;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      min-height: 100vh;
+      overflow: hidden;
+      touch-action: none;
+    }
+    .topbar {
+      width: min(1280px, 100vw);
+      padding: 10px 12px 8px;
+      display: flex;
+      gap: 8px;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    .hint {
+      font-size: 13px;
+      color: var(--muted);
+    }
+    canvas {
+      width: min(1280px, 100vw);
+      height: auto;
+      max-height: calc(100vh - 58px);
+      border-top: 1px solid rgba(255,255,255,.08);
+      border-bottom: 1px solid rgba(255,255,255,.08);
+      background: #121723;
+      box-shadow: 0 10px 30px rgba(0,0,0,.28);
+      touch-action: none;
+    }
+    .row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+    button, .fake {
+      border: 0;
+      background: var(--panel);
+      color: var(--text);
+      padding: 9px 12px;
+      border-radius: 12px;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button:hover { background: var(--panel2); }
+  </style>
+</head>
+<body>
+  <div class="topbar">
+    <div class="row">
+      <button id="saveBtn">Guardar</button>
+      <button id="loadBtn">Cargar</button>
+      <button id="exportBtn">Export JSON</button>
+      <button id="clearBtn">Limpiar</button>
+    </div>
+    <div class="hint">Arrastrá para pintar. Toque y arrastre también funciona. H1: WASD/Espacio | H2: Flechas</div>
+  </div>
+  <canvas id="game" width="1280" height="720"></canvas>
+
+<script>
+const CELL = 32;
+const COLS = 40;
+const ROWS = 18;
+const WORLD_W = COLS * CELL;
+const WORLD_H = ROWS * CELL;
+const MENU_H = 144;
+const W = WORLD_W;
+const H = WORLD_H + MENU_H;
+
+const EMPTY = 0, STONE = 1, WOOD = 2, WATER = 3, DIRT = 4, LEAF = 5, BOMB = 6, NUKE = 7;
+const COLORS = {
+  [EMPTY]: "#141822",
+  [STONE]: "#7f8592",
+  [WOOD]: "#88542f",
+  [WATER]: "#4c95ff",
+  [DIRT]: "#885230",
+  [LEAF]: "#4db15f",
+  [BOMB]: "#f08757",
+  [NUKE]: "#8aff8a",
+};
+
+const categories = ["Materiales", "Naturaleza", "Explosivos"];
+const items = {
+  "Materiales": [["Piedra", STONE], ["Tierra", DIRT], ["Madera", WOOD]],
+  "Naturaleza": [["Agua", WATER], ["Hojas", LEAF], ["Humano WASD", "human_wasd"], ["Humano Flechas", "human_arrows"]],
+  "Explosivos": [["Bomba", BOMB], ["Bomba Nuclear", NUKE]],
+};
+
+let selectedCategory = "Materiales";
+let selectedItem = STONE;
+let frameFlip = false;
+
+const grid = Array.from({ length: ROWS }, () => Array(COLS).fill(EMPTY));
+const timers = Array.from({ length: ROWS }, () => Array(COLS).fill(0));
+
+class Human {
+  constructor(scheme, x, y) {
+    this.scheme = scheme;
+    this.x = x;
+    this.y = y;
+    this.vx = 0;
+    this.vy = 0;
+    this.w = 20;
+    this.h = 38;
+    this.alive = true;
+  }
+  get color() {
+    return this.scheme === 0 ? "#ffd65c" : "#72e5ff";
+  }
+}
+const humans = [null, null];
+
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+const keys = {};
+let pointerDown = false;
+let pointerErase = false;
+let pointerX = 0;
+let pointerY = 0;
+
+function inBounds(x, y) {
+  return x >= 0 && y >= 0 && x < COLS && y < ROWS;
+}
+function isEmpty(x, y) {
+  return inBounds(x, y) && grid[y][x] === EMPTY;
+}
+function solidAtCell(x, y) {
+  if (!inBounds(x, y)) return true;
+  return [STONE, WOOD, DIRT, LEAF, BOMB, NUKE].includes(grid[y][x]);
+}
+function moveCell(x1, y1, x2, y2) {
+  grid[y2][x2] = grid[y1][x1];
+  timers[y2][x2] = timers[y1][x1];
+  grid[y1][x1] = EMPTY;
+  timers[y1][x1] = 0;
+}
+function explode(cx, cy, radius) {
+  const r2 = radius * radius;
+  for (let y = Math.max(0, cy - radius); y <= Math.min(ROWS - 1, cy + radius); y++) {
+    for (let x = Math.max(0, cx - radius); x <= Math.min(COLS - 1, cx + radius); x++) {
+      const dx = x - cx, dy = y - cy;
+      if (dx * dx + dy * dy <= r2) {
+        grid[y][x] = EMPTY;
+        timers[y][x] = 0;
+      }
+    }
+  }
+  humans.forEach((h, i) => {
+    if (!h) return;
+    const hx = Math.floor((h.x + h.w * 0.5) / CELL);
+    const hy = Math.floor((h.y + h.h * 0.5) / CELL);
+    const dx = hx - cx, dy = hy - cy;
+    if (dx * dx + dy * dy <= r2) humans[i] = null;
+  });
+}
+function serializeWorld() {
+  return {
+    version: 1,
+    cols: COLS,
+    rows: ROWS,
+    grid: grid.flat(),
+    timers: timers.flat(),
+    humans: humans.map(h => h ? {
+      scheme: h.scheme,
+      x: h.x, y: h.y, vx: h.vx, vy: h.vy, alive: h.alive
+    } : null)
+  };
+}
+function deserializeWorld(data) {
+  if (!data || !data.grid || data.grid.length !== COLS * ROWS) return;
+  let idx = 0;
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      grid[y][x] = Number(data.grid[idx] ?? 0);
+      timers[y][x] = Number(data.timers?.[idx] ?? 0);
+      idx++;
+    }
+  }
+  for (let i = 0; i < 2; i++) {
+    const h = data.humans?.[i];
+    humans[i] = h ? Object.assign(new Human(h.scheme, h.x, h.y), h) : null;
+  }
+}
+function saveWorld() {
+  localStorage.setItem("sandbox2d_html_save", JSON.stringify(serializeWorld()));
+}
+function loadWorld() {
+  const raw = localStorage.getItem("sandbox2d_html_save");
+  if (raw) deserializeWorld(JSON.parse(raw));
+}
+function exportWorld() {
+  const blob = new Blob([JSON.stringify(serializeWorld(), null, 2)], { type: "application/json" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = "world_export_html.json";
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+function clearWorld() {
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      grid[y][x] = EMPTY;
+      timers[y][x] = 0;
+    }
+  }
+  humans[0] = null;
+  humans[1] = null;
+}
+function spawnHuman(scheme, cx, cy) {
+  humans[scheme] = new Human(scheme, cx * CELL + 6, cy * CELL - 6);
+}
+function placeAt(px, py, erase=false) {
+  if (py >= WORLD_H) return;
+  const cx = Math.floor(px / CELL);
+  const cy = Math.floor(py / CELL);
+  if (!inBounds(cx, cy)) return;
+  if (erase) {
+    grid[cy][cx] = EMPTY;
+    timers[cy][cx] = 0;
+    return;
+  }
+  if (selectedItem === "human_wasd") return spawnHuman(0, cx, cy);
+  if (selectedItem === "human_arrows") return spawnHuman(1, cx, cy);
+  grid[cy][cx] = selectedItem;
+  timers[cy][cx] = selectedItem === BOMB ? 180 : selectedItem === NUKE ? 320 : 0;
+}
+
+function rectCollides(x, y, w, h) {
+  const left = Math.max(0, Math.floor(x / CELL));
+  const right = Math.min(COLS - 1, Math.floor((x + w - 1) / CELL));
+  const top = Math.max(0, Math.floor(y / CELL));
+  const bottom = Math.min(ROWS - 1, Math.floor((y + h - 1) / CELL));
+  for (let cy = top; cy <= bottom; cy++) {
+    for (let cx = left; cx <= right; cx++) {
+      if (solidAtCell(cx, cy)) return true;
+    }
+  }
+  return x < 0 || x + w > WORLD_W || y + h > WORLD_H;
+}
+function updateHumans() {
+  humans.forEach(h => {
+    if (!h) return;
+    let move = 0;
+    let jump = false;
+    if (h.scheme === 0) {
+      if (keys["KeyA"]) move--;
+      if (keys["KeyD"]) move++;
+      jump = keys["KeyW"] || keys["Space"];
+    } else {
+      if (keys["ArrowLeft"]) move--;
+      if (keys["ArrowRight"]) move++;
+      jump = keys["ArrowUp"];
+    }
+    h.vx = move * 3;
+    h.vy = Math.min(h.vy + 0.45, 10);
+    const onGround = rectCollides(h.x, h.y + 1, h.w, h.h);
+    if (jump && onGround) h.vy = -8.5;
+
+    const nx = h.x + h.vx;
+    if (!rectCollides(nx, h.y, h.w, h.h)) h.x = nx;
+
+    const ny = h.y + h.vy;
+    if (!rectCollides(h.x, ny, h.w, h.h)) {
+      h.y = ny;
+    } else {
+      h.vy = 0;
+    }
+  });
+}
+function simulateParticles() {
+  const xs = frameFlip ? [...Array(COLS).keys()] : [...Array(COLS).keys()].reverse();
+  frameFlip = !frameFlip;
+
+  for (let y = ROWS - 2; y >= 0; y--) {
+    for (const x of xs) {
+      const v = grid[y][x];
+      if (v === EMPTY) continue;
+
+      if ([DIRT, LEAF, BOMB, NUKE].includes(v)) {
+        if (isEmpty(x, y + 1)) { moveCell(x, y, x, y + 1); continue; }
+        const dirs = Math.random() < 0.5 ? [[-1,1],[1,1]] : [[1,1],[-1,1]];
+        let moved = false;
+        for (const [dx, dy] of dirs) {
+          const nx = x + dx, ny = y + dy;
+          if (isEmpty(nx, ny)) { moveCell(x, y, nx, ny); moved = true; break; }
+        }
+        if (moved) continue;
+      }
+
+      if (v === WATER) {
+        if (isEmpty(x, y + 1)) { moveCell(x, y, x, y + 1); continue; }
+        const dirs = Math.random() < 0.5 ? [[-1,1],[1,1],[-1,0],[1,0]] : [[1,1],[-1,1],[1,0],[-1,0]];
+        for (const [dx, dy] of dirs) {
+          const nx = x + dx, ny = y + dy;
+          if (isEmpty(nx, ny)) { moveCell(x, y, nx, ny); break; }
+        }
+      }
+    }
+  }
+
+  const blasts = [];
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      if (grid[y][x] === BOMB || grid[y][x] === NUKE) {
+        timers[y][x]--;
+        if (timers[y][x] <= 0) blasts.push([x, y, grid[y][x] === BOMB ? 3 : 7]);
+      }
+    }
+  }
+  blasts.forEach(([x, y, r]) => {
+    if (inBounds(x, y) && (grid[y][x] === BOMB || grid[y][x] === NUKE)) explode(x, y, r);
+  });
+}
+
+function drawButton(x, y, w, h, label, active=false, small=false) {
+  ctx.fillStyle = active ? "#5f88ff" : "#232a3a";
+  roundRect(ctx, x, y, w, h, 12, true, false);
+  ctx.strokeStyle = "#0c1017";
+  ctx.lineWidth = 2;
+  roundRect(ctx, x, y, w, h, 12, false, true);
+  ctx.fillStyle = "#eff3ff";
+  ctx.font = `${small ? 13 : 16}px system-ui, sans-serif`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(label, x + w / 2, y + h / 2);
+}
+function roundRect(ctx, x, y, w, h, r, fill, stroke) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+  if (fill) ctx.fill();
+  if (stroke) ctx.stroke();
+}
+
+function getUiRects() {
+  const categoryRects = categories.map((name, i) => ({ x: 20 + i * 170, y: WORLD_H + 12, w: 150, h: 34, name }));
+  const itemRects = items[selectedCategory].map(([label, value], i) => ({ x: 20 + i * 150, y: WORLD_H + 60, w: 135, h: 52, label, value }));
+  const utilityRects = [
+    { x: W - 360, y: WORLD_H + 12, w: 100, h: 34, action: "save", label: "Guardar" },
+    { x: W - 250, y: WORLD_H + 12, w: 100, h: 34, action: "load", label: "Cargar" },
+    { x: W - 140, y: WORLD_H + 12, w: 120, h: 34, action: "export", label: "Export JSON" },
+  ];
+  return { categoryRects, itemRects, utilityRects };
+}
+function pointInRect(px, py, r) {
+  return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h;
+}
+function handlePointerDown(px, py, erase=false) {
+  const { categoryRects, itemRects, utilityRects } = getUiRects();
+  for (const r of categoryRects) {
+    if (pointInRect(px, py, r)) {
+      selectedCategory = r.name;
+      selectedItem = items[selectedCategory][0][1];
+      return true;
+    }
+  }
+  for (const r of itemRects) {
+    if (pointInRect(px, py, r)) {
+      selectedItem = r.value;
+      return true;
+    }
+  }
+  for (const r of utilityRects) {
+    if (pointInRect(px, py, r)) {
+      if (r.action === "save") saveWorld();
+      else if (r.action === "load") loadWorld();
+      else if (r.action === "export") exportWorld();
+      return true;
+    }
+  }
+  if (py < WORLD_H) {
+    placeAt(px, py, erase);
+    return true;
+  }
+  return false;
+}
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+
+  // world
+  ctx.fillStyle = COLORS[EMPTY];
+  ctx.fillRect(0, 0, WORLD_W, WORLD_H);
+
+  for (let y = 0; y < ROWS; y++) {
+    for (let x = 0; x < COLS; x++) {
+      const v = grid[y][x];
+      if (v !== EMPTY) {
+        ctx.fillStyle = COLORS[v];
+        ctx.fillRect(x * CELL, y * CELL, CELL, CELL);
+      }
+    }
+  }
+
+  ctx.strokeStyle = "#2b3040";
+  ctx.lineWidth = 1;
+  for (let x = 0; x <= COLS; x++) {
+    ctx.beginPath();
+    ctx.moveTo(x * CELL, 0);
+    ctx.lineTo(x * CELL, WORLD_H);
+    ctx.stroke();
+  }
+  for (let y = 0; y <= ROWS; y++) {
+    ctx.beginPath();
+    ctx.moveTo(0, y * CELL);
+    ctx.lineTo(WORLD_W, y * CELL);
+    ctx.stroke();
+  }
+
+  humans.forEach(h => {
+    if (!h) return;
+    ctx.fillStyle = h.color;
+    roundRect(ctx, h.x, h.y, h.w, h.h, 8, true, false);
+    ctx.fillStyle = "#1a1b20";
+    ctx.beginPath(); ctx.arc(h.x + 6, h.y + 10, 2, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.arc(h.x + h.w - 6, h.y + 10, 2, 0, Math.PI * 2); ctx.fill();
+  });
+
+  // menu
+  ctx.fillStyle = "#1b1f2b";
+  ctx.fillRect(0, WORLD_H, W, MENU_H);
+  ctx.fillStyle = "#0d1017";
+  ctx.fillRect(0, WORLD_H, W, 3);
+
+  const { categoryRects, itemRects, utilityRects } = getUiRects();
+  categoryRects.forEach(r => drawButton(r.x, r.y, r.w, r.h, r.name, r.name === selectedCategory));
+  itemRects.forEach(r => drawButton(r.x, r.y, r.w, r.h, r.label, r.value === selectedItem, true));
+  utilityRects.forEach(r => drawButton(r.x, r.y, r.w, r.h, r.label, false, true));
+
+  ctx.fillStyle = "#a6b0c7";
+  ctx.textAlign = "left";
+  ctx.font = "13px system-ui, sans-serif";
+  ctx.fillText("Pinta con mouse o toque. Click derecho borra. H1 = WASD / H2 = Flechas", 20, WORLD_H + 128);
+
+  if (pointerY < WORLD_H) {
+    const gx = Math.floor(pointerX / CELL) * CELL;
+    const gy = Math.floor(pointerY / CELL) * CELL;
+    ctx.strokeStyle = "#ffffff";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(gx, gy, CELL, CELL);
+  }
+}
+function loop() {
+  if (pointerDown) placeAt(pointerX, pointerY, pointerErase);
+  simulateParticles();
+  updateHumans();
+  draw();
+  requestAnimationFrame(loop);
+}
+
+function getCanvasPos(ev) {
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = canvas.width / rect.width;
+  const scaleY = canvas.height / rect.height;
+  let clientX = ev.clientX, clientY = ev.clientY;
+  if (ev.touches && ev.touches.length) {
+    clientX = ev.touches[0].clientX;
+    clientY = ev.touches[0].clientY;
+  }
+  return {
+    x: (clientX - rect.left) * scaleX,
+    y: (clientY - rect.top) * scaleY
+  };
+}
+
+window.addEventListener("keydown", ev => keys[ev.code] = true);
+window.addEventListener("keyup", ev => keys[ev.code] = false);
+
+canvas.addEventListener("contextmenu", ev => ev.preventDefault());
+canvas.addEventListener("mousedown", ev => {
+  const p = getCanvasPos(ev);
+  pointerX = p.x; pointerY = p.y;
+  pointerDown = true;
+  pointerErase = ev.button === 2;
+  handlePointerDown(pointerX, pointerY, pointerErase);
+});
+window.addEventListener("mouseup", () => pointerDown = false);
+canvas.addEventListener("mousemove", ev => {
+  const p = getCanvasPos(ev);
+  pointerX = p.x; pointerY = p.y;
+});
+canvas.addEventListener("touchstart", ev => {
+  ev.preventDefault();
+  const p = getCanvasPos(ev);
+  pointerX = p.x; pointerY = p.y;
+  pointerDown = true;
+  pointerErase = false;
+  handlePointerDown(pointerX, pointerY, false);
+}, { passive: false });
+canvas.addEventListener("touchmove", ev => {
+  ev.preventDefault();
+  const p = getCanvasPos(ev);
+  pointerX = p.x; pointerY = p.y;
+}, { passive: false });
+canvas.addEventListener("touchend", () => pointerDown = false, { passive: false });
+
+document.getElementById("saveBtn").onclick = saveWorld;
+document.getElementById("loadBtn").onclick = loadWorld;
+document.getElementById("exportBtn").onclick = exportWorld;
+document.getElementById("clearBtn").onclick = clearWorld;
+
+draw();
+loop();
+</script>
+</body>
+</html>
